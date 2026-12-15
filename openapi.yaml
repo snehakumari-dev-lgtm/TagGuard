@@ -1,0 +1,927 @@
+openapi: 3.0.3
+info:
+  title: TagGuard API
+  version: 1.0.0-mvp
+  description: |
+    Contract for the TagGuard MVP. This file is the source of truth for the backend controllers/DTOs
+    (Phase 2-7) and the Angular client (Phase 8). Springdoc will also serve a generated spec at runtime;
+    a CI check (Phase 10) will diff the two so they cannot drift.
+
+    Conventions
+    * Base path `/api/v1`. All tenant resources live under `/orgs/{orgId}`.
+    * Auth: `Authorization: Bearer <JWT>`. Cross-organization ids return **404**, never 403.
+    * Errors: RFC 7807 `application/problem+json` with an extra stable `code` and optional field `errors`.
+    * Lists: `?page=0&size=20&sort=createdAt,desc`, returned as `Page<T>`.
+    * Timestamps: ISO-8601 UTC. Ids: UUID.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local (docker compose)
+tags:
+  - name: Auth
+  - name: Organizations
+  - name: Projects
+  - name: Websites
+  - name: Scans
+  - name: Findings
+  - name: Regressions
+  - name: Baselines
+  - name: Rules
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a user and (optionally) create their first organization
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { description: 'Registered', content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Exchange credentials for a JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/AuthResponse' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the presented token
+      responses:
+        '204': { description: Token revoked }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user and organization memberships
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/CurrentUser' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /orgs:
+    get:
+      tags: [Organizations]
+      summary: Organizations the caller belongs to
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Organization' } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Organizations]
+      summary: Create an organization (caller becomes ORG_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrganizationRequest' }
+      responses:
+        '201': { description: 'Created', content: { application/json: { schema: { $ref: '#/components/schemas/Organization' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /orgs/{orgId}:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Organizations]
+      summary: Get an organization
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Organization' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/members:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Organizations]
+      summary: List members (any role)
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Member' } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Organizations]
+      summary: Add an existing user by email (ORG_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddMemberRequest' }
+      responses:
+        '201': { description: 'Added', content: { application/json: { schema: { $ref: '#/components/schemas/Member' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /orgs/{orgId}/members/{userId}:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Organizations]
+      summary: Change a member's role (ORG_ADMIN; the last admin cannot be demoted)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMemberRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Member' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Organizations]
+      summary: Remove a member (ORG_ADMIN; the last admin cannot be removed)
+      responses:
+        '204': { description: Removed }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /orgs/{orgId}/projects:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Projects]
+      summary: List projects
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - { $ref: '#/components/parameters/Sort' }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 }, description: Case-insensitive name contains }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/ProjectPage' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Projects]
+      summary: Create a project (PROJECT_MANAGER+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectRequest' }
+      responses:
+        '201': { description: 'Created', content: { application/json: { schema: { $ref: '#/components/schemas/Project' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /orgs/{orgId}/projects/{projectId}:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ProjectId' }
+    get:
+      tags: [Projects]
+      summary: Get a project
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Project' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Projects]
+      summary: Update a project (PROJECT_MANAGER+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Project' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Projects]
+      summary: Delete a project and everything under it (ORG_ADMIN)
+      responses:
+        '204': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /orgs/{orgId}/websites:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Websites]
+      summary: List websites across the organization
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - { $ref: '#/components/parameters/Sort' }
+        - { name: projectId, in: query, schema: { type: string, format: uuid } }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 }, description: URL or label contains }
+        - { name: scheduleEnabled, in: query, schema: { type: boolean } }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/WebsitePage' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/projects/{projectId}/websites:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ProjectId' }
+    post:
+      tags: [Websites]
+      summary: Add a website / landing page (PROJECT_MANAGER+). URL is validated and SSRF-checked.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebsiteRequest' }
+      responses:
+        '201': { description: 'Created', content: { application/json: { schema: { $ref: '#/components/schemas/Website' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UrlRejected' }
+  /orgs/{orgId}/projects/{projectId}/websites/import:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ProjectId' }
+    post:
+      tags: [Websites]
+      summary: Bulk import websites from CSV (PROJECT_MANAGER+)
+      description: |
+        CSV header: `url,label` (label optional). Max 1000 rows / 1 MB. Rows are validated independently;
+        valid rows are created, invalid rows are reported with their line number and reason. The request
+        returns 200 even when some rows are rejected - inspect `rejected`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '200': { description: 'Import result', content: { application/json: { schema: { $ref: '#/components/schemas/ImportResult' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { description: 'File too large', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /orgs/{orgId}/websites/{websiteId}:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/WebsiteId' }
+    get:
+      tags: [Websites]
+      summary: Get a website
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Website' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Websites]
+      summary: Update label, measurement expectations or schedule (PROJECT_MANAGER+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebsiteUpdateRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Website' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Websites]
+      summary: Delete a website and its scans (ORG_ADMIN)
+      responses:
+        '204': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /orgs/{orgId}/websites/{websiteId}/scans:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/WebsiteId' }
+    post:
+      tags: [Scans]
+      summary: Enqueue a scan (PROJECT_MANAGER+). Returns immediately; the worker runs it asynchronously.
+      responses:
+        '202': { description: 'Accepted', content: { application/json: { schema: { $ref: '#/components/schemas/Scan' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'A scan for this website is already queued or running', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /orgs/{orgId}/projects/{projectId}/scans:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ProjectId' }
+    post:
+      tags: [Scans]
+      summary: Enqueue a scan for every website in the project (PROJECT_MANAGER+)
+      description: Websites that already have a queued/running scan are skipped and listed in `skipped`.
+      responses:
+        '202': { description: 'Accepted', content: { application/json: { schema: { $ref: '#/components/schemas/BulkScanResult' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/scans:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Scans]
+      summary: Scan history
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - { $ref: '#/components/parameters/Sort' }
+        - { name: websiteId, in: query, schema: { type: string, format: uuid } }
+        - { name: projectId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/ScanStatus' } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/ScanPage' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/scans/compare:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Scans]
+      summary: Compare two scans of the same website
+      description: |
+        `base` is the earlier reference scan, `target` the one being examined. Both must belong to the same
+        website and organization and be COMPLETED. Defaults: omit `base` to use the website's active baseline.
+      parameters:
+        - { name: base, in: query, schema: { type: string, format: uuid } }
+        - { name: target, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/ScanComparison' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Scans are not comparable (different website or not completed)', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+  /orgs/{orgId}/scans/{scanId}:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ScanId' }
+    get:
+      tags: [Scans]
+      summary: Scan details including summary and job state
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/ScanDetail' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/scans/{scanId}/capture:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ScanId' }
+    get:
+      tags: [Scans]
+      summary: Redacted evidence captured for a scan
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/ScanCapture' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/scans/{scanId}/cancel:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ScanId' }
+    post:
+      tags: [Scans]
+      summary: Cancel a queued or running scan (PROJECT_MANAGER+)
+      description: Queued scans are cancelled immediately; running scans are flagged and stop at the next worker checkpoint.
+      responses:
+        '202': { description: 'Cancellation requested', content: { application/json: { schema: { $ref: '#/components/schemas/Scan' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Scan already finished', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+
+  /orgs/{orgId}/findings:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Findings]
+      summary: Findings explorer
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - { $ref: '#/components/parameters/Sort' }
+        - { name: websiteId, in: query, schema: { type: string, format: uuid } }
+        - { name: projectId, in: query, schema: { type: string, format: uuid } }
+        - { name: scanId, in: query, schema: { type: string, format: uuid }, description: Only findings present in this scan }
+        - { name: severity, in: query, schema: { $ref: '#/components/schemas/Severity' } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/FindingStatus' } }
+        - { name: ruleId, in: query, schema: { type: string } }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/FindingPage' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /orgs/{orgId}/findings/{findingId}:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { name: findingId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Findings]
+      summary: Finding with evidence and remediation
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Finding' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Findings]
+      summary: Ignore or un-ignore a finding (PROJECT_MANAGER+). Ignoring requires a reason.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FindingUpdateRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Finding' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /orgs/{orgId}/regressions:
+    parameters: [ { $ref: '#/components/parameters/OrgId' } ]
+    get:
+      tags: [Regressions]
+      summary: Regression history
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - { $ref: '#/components/parameters/Sort' }
+        - { name: websiteId, in: query, schema: { type: string, format: uuid } }
+        - { name: projectId, in: query, schema: { type: string, format: uuid } }
+        - { name: severity, in: query, schema: { $ref: '#/components/schemas/Severity' } }
+        - { name: type, in: query, schema: { $ref: '#/components/schemas/RegressionType' } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/RegressionPage' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /orgs/{orgId}/websites/{websiteId}/baseline:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/WebsiteId' }
+    get:
+      tags: [Baselines]
+      summary: Active baseline for a website
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Baseline' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Baselines]
+      summary: Pin a COMPLETED scan as the baseline (PROJECT_MANAGER+)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PinBaselineRequest' }
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { $ref: '#/components/schemas/Baseline' } } } }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Scan is not COMPLETED or belongs to another website', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    delete:
+      tags: [Baselines]
+      summary: Unpin; the baseline resumes rolling to the latest successful scan (PROJECT_MANAGER+)
+      responses:
+        '204': { description: Unpinned }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /rules:
+    get:
+      tags: [Rules]
+      summary: Rule catalog (id, name, description, severity, remediation guidance)
+      responses:
+        '200': { description: 'OK', content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/RuleInfo' } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  parameters:
+    OrgId: { name: orgId, in: path, required: true, schema: { type: string, format: uuid } }
+    ProjectId: { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+    WebsiteId: { name: websiteId, in: path, required: true, schema: { type: string, format: uuid } }
+    ScanId: { name: scanId, in: path, required: true, schema: { type: string, format: uuid } }
+    Page: { name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+    Size: { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    Sort: { name: sort, in: query, schema: { type: string, example: 'createdAt,desc' }, description: 'field,(asc|desc); only whitelisted fields are accepted' }
+
+  responses:
+    ValidationError: { description: 'Request failed validation', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    Unauthorized: { description: 'Missing, invalid, expired or revoked token', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    Forbidden: { description: 'Authenticated but role is insufficient', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    NotFound: { description: 'Not found (also returned for resources of other organizations)', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    Conflict: { description: 'Conflicts with current state', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    TooManyRequests: { description: 'Rate limit exceeded; see Retry-After', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+    UrlRejected: { description: 'URL is well-formed but not allowed (private/loopback/metadata address, bad scheme, embedded credentials)', content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri-reference, example: 'about:blank' }
+        title: { type: string, example: Validation failed }
+        status: { type: integer, example: 400 }
+        detail: { type: string }
+        code: { type: string, description: 'Stable machine-readable error code, example: VALIDATION_FAILED' }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string, example: url }
+              message: { type: string }
+    Page:
+      type: object
+      required: [items, page, size, totalItems, totalPages]
+      properties:
+        page: { type: integer }
+        size: { type: integer }
+        totalItems: { type: integer, format: int64 }
+        totalPages: { type: integer }
+
+    Role: { type: string, enum: [ORG_ADMIN, PROJECT_MANAGER, VIEWER] }
+    Severity: { type: string, enum: [CRITICAL, HIGH, MEDIUM, LOW, INFO] }
+    FindingStatus: { type: string, enum: [OPEN, RESOLVED, REGRESSED, IGNORED] }
+    Confidence: { type: string, enum: [HIGH, MEDIUM, LOW] }
+    ScanStatus: { type: string, enum: [QUEUED, RUNNING, CAPTURED, COMPLETED, FAILED, CANCELLED] }
+    JobStatus: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, DEAD, CANCELLED] }
+    RegressionType:
+      type: string
+      enum: [MISSING_EVENT, DUPLICATE_EVENT, VALUE_CHANGED, CURRENCY_CHANGED, REQUEST_FAILED, TAG_REMOVED, CONSENT_BEHAVIOR_CHANGED]
+
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, minLength: 12, maxLength: 128, writeOnly: true }
+        displayName: { type: string, minLength: 1, maxLength: 120 }
+        organizationName: { type: string, minLength: 2, maxLength: 120, description: If present an organization is created and the user becomes its ORG_ADMIN }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true }
+    AuthResponse:
+      type: object
+      required: [accessToken, tokenType, expiresAt, user]
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, enum: [Bearer] }
+        expiresAt: { type: string, format: date-time }
+        user: { $ref: '#/components/schemas/CurrentUser' }
+    CurrentUser:
+      type: object
+      required: [id, email, displayName, memberships]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        memberships:
+          type: array
+          items:
+            type: object
+            required: [organizationId, organizationName, role]
+            properties:
+              organizationId: { type: string, format: uuid }
+              organizationName: { type: string }
+              role: { $ref: '#/components/schemas/Role' }
+
+    CreateOrganizationRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+    Organization:
+      type: object
+      required: [id, name, slug, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        createdAt: { type: string, format: date-time }
+    Member:
+      type: object
+      required: [userId, email, displayName, role]
+      properties:
+        userId: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+    AddMemberRequest:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, format: email }
+        role: { $ref: '#/components/schemas/Role' }
+    UpdateMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { $ref: '#/components/schemas/Role' }
+
+    ProjectRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+    Project:
+      type: object
+      required: [id, name, websiteCount, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        websiteCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+    ProjectPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/Project' } }
+
+    ConversionExpectation:
+      type: object
+      required: [eventName]
+      properties:
+        eventName: { type: string, maxLength: 80, example: purchase }
+        expectedValue: { type: number, minimum: 0, nullable: true, example: 49.0 }
+        expectedCurrency: { type: string, pattern: '^[A-Z]{3}$', nullable: true, example: USD }
+        maxOccurrences: { type: integer, minimum: 1, default: 1, description: More than this per page view is a duplicate }
+    MeasurementConfig:
+      type: object
+      description: What the rule engine should expect on this page. Empty config means only generic rules (failed requests, changes) run.
+      properties:
+        isConversionPage: { type: boolean, default: false, description: 'If false, any conversion event firing here is TG-PAGE-001' }
+        conversions:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/ConversionExpectation' }
+        expectedVendors:
+          type: array
+          maxItems: 20
+          items: { type: string, example: ga4 }
+          description: Vendors that must be present; removal vs baseline is a TAG_REMOVED regression
+        requireConsentBeforeFiring: { type: boolean, default: false }
+    WebsiteRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, maxLength: 2048, example: 'https://shop.example.com/checkout/thanks' }
+        label: { type: string, maxLength: 160 }
+        measurementConfig: { $ref: '#/components/schemas/MeasurementConfig' }
+    WebsiteUpdateRequest:
+      type: object
+      description: Partial update; omitted fields are unchanged. The URL itself is immutable (create a new website instead).
+      properties:
+        label: { type: string, maxLength: 160 }
+        measurementConfig: { $ref: '#/components/schemas/MeasurementConfig' }
+        scheduleEnabled: { type: boolean }
+        scheduleIntervalMinutes: { type: integer, minimum: 15, maximum: 10080 }
+    Website:
+      type: object
+      required: [id, projectId, url, host, scheduleEnabled, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        url: { type: string }
+        host: { type: string }
+        label: { type: string, nullable: true }
+        measurementConfig: { $ref: '#/components/schemas/MeasurementConfig' }
+        scheduleEnabled: { type: boolean }
+        scheduleIntervalMinutes: { type: integer, nullable: true }
+        nextScheduledAt: { type: string, format: date-time, nullable: true }
+        latestScan: { $ref: '#/components/schemas/ScanSummary' }
+        openFindings: { type: integer }
+        createdAt: { type: string, format: date-time }
+    WebsitePage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/Website' } }
+    ImportResult:
+      type: object
+      required: [created, rejected]
+      properties:
+        created: { type: integer }
+        duplicates: { type: integer, description: Rows skipped because the URL already exists in the project }
+        rejected:
+          type: array
+          items:
+            type: object
+            required: [line, url, reason]
+            properties:
+              line: { type: integer }
+              url: { type: string }
+              reason: { type: string, example: 'Resolves to a private address' }
+
+    ScanSummary:
+      type: object
+      required: [id, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ScanStatus' }
+        httpStatus: { type: integer, nullable: true }
+        findingCount: { type: integer, nullable: true }
+        finishedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+    Scan:
+      type: object
+      required: [id, websiteId, status, triggerType, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        websiteId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/ScanStatus' }
+        triggerType: { type: string, enum: [MANUAL, SCHEDULED, API] }
+        httpStatus: { type: integer, nullable: true }
+        finalUrl: { type: string, nullable: true }
+        errorCode: { type: string, nullable: true }
+        errorMessage: { type: string, nullable: true }
+        startedAt: { type: string, format: date-time, nullable: true }
+        finishedAt: { type: string, format: date-time, nullable: true }
+        durationMs: { type: integer, nullable: true }
+        createdAt: { type: string, format: date-time }
+    ScanDetail:
+      allOf:
+        - { $ref: '#/components/schemas/Scan' }
+        - type: object
+          properties:
+            websiteUrl: { type: string }
+            job:
+              type: object
+              properties:
+                status: { $ref: '#/components/schemas/JobStatus' }
+                attempts: { type: integer }
+                maxAttempts: { type: integer }
+                lastError: { type: string, nullable: true }
+            summary:
+              type: object
+              properties:
+                findings: { type: integer }
+                bySeverity: { type: object, additionalProperties: { type: integer } }
+                regressions: { type: integer }
+                measurementRequests: { type: integer }
+            metadata: { type: object, additionalProperties: true }
+            isBaseline: { type: boolean }
+    ScanPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/Scan' } }
+    BulkScanResult:
+      type: object
+      required: [enqueued, skipped]
+      properties:
+        enqueued: { type: array, items: { $ref: '#/components/schemas/Scan' } }
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              websiteId: { type: string, format: uuid }
+              reason: { type: string, example: Scan already queued or running }
+
+    ScanCapture:
+      type: object
+      description: Already redacted. Cookies, auth headers, request bodies and form values are never captured.
+      properties:
+        scanId: { type: string, format: uuid }
+        schemaVersion: { type: integer }
+        networkRequests:
+          type: array
+          items:
+            type: object
+            properties:
+              vendor: { type: string, example: ga4 }
+              method: { type: string }
+              url: { type: string, description: 'Query string with sensitive parameters replaced by [REDACTED]' }
+              params: { type: object, additionalProperties: { type: string } }
+              httpStatus: { type: integer, nullable: true }
+              failure: { type: string, nullable: true }
+              startedAtMs: { type: integer, description: Milliseconds since navigation start }
+        dataLayerEvents:
+          type: array
+          items: { type: object, additionalProperties: true }
+        consentSignals: { type: object, additionalProperties: true }
+        requestCountTotal: { type: integer }
+        requestCountStored: { type: integer }
+        truncated: { type: boolean }
+
+    Finding:
+      type: object
+      required: [id, websiteId, ruleId, severity, status, title, description, remediation, confidence, confidenceExplanation]
+      properties:
+        id: { type: string, format: uuid }
+        websiteId: { type: string, format: uuid }
+        ruleId: { type: string, example: TG-DUP-001 }
+        severity: { $ref: '#/components/schemas/Severity' }
+        status: { $ref: '#/components/schemas/FindingStatus' }
+        title: { type: string }
+        description: { type: string }
+        remediation: { type: string }
+        confidence: { $ref: '#/components/schemas/Confidence' }
+        confidenceExplanation: { type: string, description: What was observed versus what is assumed }
+        evidence: { type: object, additionalProperties: true }
+        firstSeenScanId: { type: string, format: uuid, nullable: true }
+        lastSeenScanId: { type: string, format: uuid, nullable: true }
+        occurrenceCount: { type: integer }
+        firstSeenAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        ignoredReason: { type: string, nullable: true }
+    FindingPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/Finding' } }
+    FindingUpdateRequest:
+      type: object
+      required: [ignored]
+      properties:
+        ignored: { type: boolean }
+        reason: { type: string, maxLength: 500, description: Required when ignored=true }
+
+    RegressionEvent:
+      type: object
+      required: [id, websiteId, baselineScanId, currentScanId, type, severity, summary, detectedAt]
+      properties:
+        id: { type: string, format: uuid }
+        websiteId: { type: string, format: uuid }
+        baselineScanId: { type: string, format: uuid }
+        currentScanId: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/RegressionType' }
+        subjectKey: { type: string, example: 'event:purchase' }
+        severity: { $ref: '#/components/schemas/Severity' }
+        summary: { type: string }
+        details:
+          type: object
+          properties:
+            before: {}
+            after: {}
+        findingId: { type: string, format: uuid, nullable: true }
+        detectedAt: { type: string, format: date-time }
+    RegressionPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/RegressionEvent' } }
+
+    ScanComparison:
+      type: object
+      required: [base, target, regressions, findingsAdded, findingsRemoved, findingsUnchanged]
+      properties:
+        base: { $ref: '#/components/schemas/ScanSummary' }
+        target: { $ref: '#/components/schemas/ScanSummary' }
+        regressions: { type: array, items: { $ref: '#/components/schemas/RegressionEvent' } }
+        findingsAdded: { type: array, items: { $ref: '#/components/schemas/Finding' }, description: 'Present in target, absent in base' }
+        findingsRemoved: { type: array, items: { $ref: '#/components/schemas/Finding' }, description: 'Present in base, absent in target (resolved)' }
+        findingsUnchanged: { type: array, items: { $ref: '#/components/schemas/Finding' } }
+        measurementChanges:
+          type: array
+          description: Per-vendor / per-event differences in what was observed
+          items:
+            type: object
+            properties:
+              subjectKey: { type: string }
+              change: { type: string, enum: [ADDED, REMOVED, CHANGED] }
+              before: {}
+              after: {}
+
+    Baseline:
+      type: object
+      required: [websiteId, scanId, pinned, createdAt]
+      properties:
+        websiteId: { type: string, format: uuid }
+        scanId: { type: string, format: uuid }
+        pinned: { type: boolean }
+        selectedBy: { type: string, format: uuid, nullable: true, description: null means selected automatically }
+        reason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    PinBaselineRequest:
+      type: object
+      required: [scanId]
+      properties:
+        scanId: { type: string, format: uuid }
+        reason: { type: string, maxLength: 200 }
+
+    RuleInfo:
+      type: object
+      required: [id, name, description, severity, remediation]
+      properties:
+        id: { type: string, example: TG-DUP-001 }
+        name: { type: string }
+        description: { type: string }
+        severity: { $ref: '#/components/schemas/Severity' }
+        remediation: { type: string }
+        confidenceNote: { type: string, description: When this rule is certain versus when it is only indicative }
